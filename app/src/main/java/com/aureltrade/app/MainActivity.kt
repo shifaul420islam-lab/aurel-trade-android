@@ -11,6 +11,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import java.util.Locale
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +75,7 @@ private fun AurelApp() {
             Box(Modifier.fillMaxSize().background(bg).padding(padding)) {
                 when (tab) {
                     Tab.Home -> Home(ink, card, dark) { dark = !dark }
-                    Tab.Markets -> Section("Markets", "Explore Binance Spot markets", "Live prices, searchable Spot pairs and charts are the next development milestone.")
+                    Tab.Markets -> MarketsScreen()
                     Tab.Practice -> Section("Paper practice", "Learn by doing — without real money", "A virtual Spot wallet and fee-aware buy/sell simulator are coming next.")
                     Tab.Journal -> Section("Trade journal", "Every decision is a lesson", "Trade history, notes and performance analytics will live here.")
                     Tab.Coach -> Section("AI mentor", "Build skill, not signal dependency", "The mentor will review entries, exits, market structure, risk and recurring habits.")
@@ -173,6 +183,137 @@ private fun Section(title: String, subtitle: String, detail: String) {
                 Icon(Icons.Default.Construction, null, tint = Sage, modifier = Modifier.size(28.dp))
                 Text("In development", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                 Text(detail, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun MarketsScreen() {
+    var markets by remember { mutableStateOf<List<SpotTicker>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var lastUpdated by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun refresh() {
+        scope.launch {
+            refreshing = true
+            error = null
+            try {
+                markets = BinanceMarketRepository.fetchSpotTickers()
+                lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
+            } catch (e: Exception) {
+                error = e.message ?: "Unable to load market data."
+            } finally {
+                loading = false
+                refreshing = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    val filtered = remember(markets, query) {
+        val term = query.trim().uppercase(Locale.ROOT)
+        if (term.isEmpty()) markets else markets.filter {
+            it.symbol.contains(term) || it.baseAsset.contains(term) || it.quoteAsset.contains(term)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("MARKETS", color = Sage, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Text("Binance Spot", color = MaterialTheme.colorScheme.onBackground, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
+            }
+            TextButton(onClick = { refresh() }, enabled = !refreshing) {
+                if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.Refresh, contentDescription = "Refresh markets", tint = Sage)
+                Spacer(Modifier.width(5.dp))
+                Text("Refresh", color = Sage)
+            }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search BTC, ETH or any Spot pair…") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Muted) },
+            shape = RoundedCornerShape(16.dp),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Search)
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (markets.isEmpty()) "ALL SPOT PAIRS" else "${filtered.size} SPOT PAIRS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text(lastUpdated?.let { "Updated $it" } ?: "Public market data", color = Muted, fontSize = 10.sp)
+        }
+        when {
+            loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = Sage)
+                    Text("Loading Binance Spot markets…", color = Muted, fontSize = 13.sp)
+                }
+            }
+            error != null && markets.isEmpty() -> Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.CloudOff, null, tint = Muted, modifier = Modifier.size(34.dp))
+                Text("Market data unavailable", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold)
+                Text(error ?: "", color = Muted, fontSize = 12.sp)
+                TextButton(onClick = { refresh() }) { Text("Try again", color = Sage) }
+            }
+            else -> {
+                if (error != null) Text("Refresh failed: $error", color = Color(0xFFB66C58), fontSize = 11.sp)
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(filtered, key = { it.symbol }) { ticker ->
+                        MarketRow(ticker)
+                    }
+                    if (filtered.isEmpty()) item {
+                        Text("No matching Spot pairs.", color = Muted, modifier = Modifier.padding(20.dp))
+                    }
+                }
+            }
+        }
+        Text("Prices are public Binance data and may be delayed. Not a trade recommendation.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+    }
+}
+
+@Composable
+private fun MarketRow(ticker: SpotTicker) {
+    val positive = ticker.changePercent >= 0.0
+    val changeColor = if (positive) Green else Color(0xFFB66C58)
+    val price = if (ticker.lastPrice >= 1.0) String.format(Locale.US, "%,.4f", ticker.lastPrice).trimEnd('0').trimEnd('.') else String.format(Locale.US, "%.8f", ticker.lastPrice).trimEnd('0').trimEnd('.')
+    Card(
+        shape = RoundedCornerShape(17.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(0.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(shape = CircleShape, color = Sage.copy(alpha = .12f), modifier = Modifier.size(38.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(ticker.baseAsset.take(1), color = Sage, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(ticker.baseAsset, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(ticker.quoteAsset, color = Muted, fontSize = 10.sp)
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(price, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text(String.format(Locale.US, "%+.2f%%", ticker.changePercent), color = changeColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
